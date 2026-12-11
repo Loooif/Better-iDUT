@@ -1,0 +1,28 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+
+# 构建产物（app/build 有 155M，绝不能提交）
+app/build/
+*.apk
+*.aab
+
+# 本地签名
+*.jks
+*.keystore
+keystore.properties
+
+# 诊断日志
+*.log
+
+# 调试截图（不进仓库）
+/*.png
+
+# 签名文件（不能公开，否则别人可冒充发版）
+idut-release.jks

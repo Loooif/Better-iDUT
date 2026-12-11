@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 图书馆座位状态提醒（流体云）需要发通知 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- ★ 实时更新（Live Updates）必需的非运行时权限
+         官方文档：必须声明，否则通知无法被提升为流体云形态 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- 提醒在后台持续刷新状态 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Android 14+ 需要声明前台服务类型 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 让系统不把本应用列入省电限制（流体云常驻需要） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 开机后恢复轮询 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 校园跑：跑步期间保持 CPU 唤醒，防 ColorOS 冻结导致读秒停住 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 校园跑：心跳闹钟（服务被冻结时兜底拉一次刷新） -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <application
+        android:name=".App"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@style/Theme.iDUT">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.iDUT">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 图书馆座位状态前台服务（流体云只认前台服务通知） -->
+        <service
+            android:name=".data.LibrarySeatService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 图书馆座位心跳（前台服务被 ColorOS 冻结时的兜底刷新） -->
+        <receiver
+            android:name=".data.LibrarySeatHeartbeatReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.dlut.idut.action.LIB_SEAT_TICK" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 体育平台登录（WebView 抓 token） -->
+        <activity
+            android:name=".sports.SportsWebActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:theme="@style/Theme.iDUT" />
+
+        <!-- 校园跑后台监控（流体云） -->
+        <service
+            android:name=".sports.CampusRunMonitor"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <!-- 校园跑心跳闹钟（ColorOS 冻结进程时的兜底刷新） -->
+        <receiver
+            android:name=".sports.CampusRunHeartbeatReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.dlut.idut.action.CAMPUS_RUN_HEARTBEAT" />
+                <action android:name="com.dlut.idut.action.CAMPUS_RUN_RESTART" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>
