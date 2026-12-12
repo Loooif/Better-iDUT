@@ -10,8 +10,8 @@ import android.content.Context
  * 风格一致，但只能覆盖有原生实现的少数几个。
  *
  * 所以给用户一个开关：
- *   OFFICIAL  → 一律用学校图标（默认，信息最准）
- *   LOCAL     → 一律用我们绘制的矢量图标（风格统一）
+ *   LOCAL     → 一律用我们绘制的矢量图标（默认，风格统一）
+ *   OFFICIAL  → 一律用学校图标（画风参差，与整体不搭）
  *
  * 缺图标时永远回退到另一种，不会出现空白格子。
  */
@@ -20,8 +20,11 @@ enum class IconStyle(val label: String, val desc: String) {
     LOCAL("自主图标", "使用 App 内置的统一矢量图标");
 
     companion object {
+        /** 首次安装的默认风格：自主图标，和 App 整体视觉一致 */
+        val DEFAULT = LOCAL
+
         fun fromName(name: String?): IconStyle =
-            entries.firstOrNull { it.name == name } ?: OFFICIAL
+            entries.firstOrNull { it.name == name } ?: DEFAULT
     }
 }
 

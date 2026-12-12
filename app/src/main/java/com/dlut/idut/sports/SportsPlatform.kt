@@ -40,7 +40,7 @@ object SportsPlatform {
     fun officialUrl(raw: String, type: String?, verify: String?): String {
         if (verify.isNullOrBlank()) return raw
         return when (type?.lowercase()) {
-            "websso" -> appendQuery(
+            "websso" -> buildWithQuery(
                 raw,
                 listOf(
                     "ip" to "service.m.dlut.edu.cn",
@@ -48,27 +48,42 @@ object SportsPlatform {
                 )
             )
 
-            "proxy" -> appendQuery(raw, listOf("token" to verify))
+            "proxy" -> buildWithQuery(raw, listOf("token" to verify))
             else -> raw
         }
     }
 
     fun isWebVpn(url: String): Boolean = url.startsWith(WEBVPN_ORIGIN)
 
-    private fun appendQuery(raw: String, params: List<Pair<String, String>>): String {
+    /**
+     * 在 URL 上追加查询参数。
+     *
+     * 必须先把 fragment 摘出来再加参数，否则参数会落到 `#` 后面，
+     * 服务端收不到（平台用 hash 路由，地址里永远带 `#`）。
+     */
+    private fun buildWithQuery(raw: String, params: List<Pair<String, String>>): String {
         if (params.isEmpty()) return raw
-        val fragmentIndex = raw.indexOf('#')
-        val base = if (fragmentIndex >= 0) raw.substring(0, fragmentIndex) else raw
-        val fragment = if (fragmentIndex >= 0) raw.substring(fragmentIndex) else ""
-        val separator = when {
-            !base.contains('?') -> "?"
-            base.endsWith('?') || base.endsWith('&') -> ""
-            else -> "&"
+
+        val hashAt = raw.indexOf('#')
+        val head = if (hashAt < 0) raw else raw.take(hashAt)
+        val tail = if (hashAt < 0) "" else raw.substring(hashAt)
+
+        val sb = StringBuilder(head)
+        val hasQuery = head.contains('?')
+        val needMark = if (!hasQuery) {
+            sb.append('?'); true
+        } else {
+            // 已经以 ? 或 & 结尾时不必再加分隔符
+            !(head.endsWith('?') || head.endsWith('&'))
         }
-        val query = params.joinToString("&") { (key, value) ->
-            URLEncoder.encode(key, "UTF-8") + "=" + URLEncoder.encode(value, "UTF-8")
+
+        params.forEachIndexed { idx, (k, v) ->
+            if (idx > 0 || needMark) sb.append('&')
+            sb.append(URLEncoder.encode(k, "UTF-8"))
+                .append('=')
+                .append(URLEncoder.encode(v, "UTF-8"))
         }
-        return base + separator + query + fragment
+        return sb.append(tail).toString()
     }
 
     /**
@@ -86,7 +101,9 @@ object SportsPlatform {
                 uri.rawQuery?.let { append("?").append(it) }
                 uri.rawFragment?.let { append("#").append(it) }
             }
-            val paddedHost = host + "0".repeat((16 - host.length % 16) % 16)
+            // AES 分组长度 16，host 不足整块时补 '0'
+            val padCount = (16 - host.length % 16) % 16
+            val paddedHost = host.padEnd(host.length + padCount, '0')
             val keyBytes = VPN_KEY.toByteArray(Charsets.UTF_8)
             val cipher = Cipher.getInstance("AES/CFB/NoPadding")
             cipher.init(
@@ -108,16 +125,17 @@ object SportsPlatform {
      * 取 MD5 并转大写。空值、sign 自身不参与签名。
      */
     fun sign(params: Map<String, String?>): String {
-        val filtered = params
-            .filter { (key, value) -> key != "sign" && !value.isNullOrBlank() }
-            .toSortedMap()
-        val raw = buildString {
-            filtered.forEach { (key, value) ->
-                append(key).append('=').append(value).append('&')
-            }
-            append("key=").append(SIGN_KEY)
-        }
-        return md5(raw).uppercase()
+        // 规则：排除 sign 自身与空值 → key 升序 → 拼成 k=v&... → 末尾拼 key=密钥 → MD5 大写
+        val pairs = params.entries
+            .asSequence()
+            .filter { it.key != "sign" }
+            .filter { !it.value.isNullOrBlank() }
+            .sortedBy { it.key }
+            .map { "${it.key}=${it.value}" }
+            .toList()
+
+        val payload = (pairs + "key=$SIGN_KEY").joinToString("&")
+        return md5(payload).uppercase()
     }
 
     private fun defaultPort(scheme: String): Int = if (scheme == "https") 443 else 80

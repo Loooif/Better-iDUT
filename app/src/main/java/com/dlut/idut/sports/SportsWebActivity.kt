@@ -139,6 +139,7 @@ class SportsWebActivity : ComponentActivity() {
     private var webVpnAuthFailed = false
     private val scope = CoroutineScope(Dispatchers.Main)
 
+
     @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -825,74 +826,121 @@ class SportsWebActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 从页面回传的原始字符串里解析登录态。
+     *
+     * 这个串可能是 JSON 对象，也可能被多包了一层字符串字面量，两种都拆一次。
+     * token 来源优先级：拦截到的请求头 > JSON 字段；
+     * userId 依次退化：JSON > 请求体 > token 内嵌 > 学号 > 站内 id。
+     */
     private fun parseSession(raw: String?): SessionCapture? {
         if (raw.isNullOrBlank()) return null
-        return try {
-            val value = JSONTokener(raw).nextValue()
-            val text = value as? String ?: raw
-            val json = JSONObject(text)
-            val token = networkAuth.orEmpty().trim()
-                .ifBlank { json.optString("token").trim() }
-            var userId = json.optString("userId").trim()
-            if (userId.isBlank()) userId = networkUserId.orEmpty().trim()
-            if (userId.isBlank()) userId = userIdFromToken(token).orEmpty()
-            if (userId.isBlank()) userId = WhistleSession.studentNumber(this).orEmpty()
-            if (userId.isBlank()) userId = WhistleSession.userId(this).orEmpty()
+        return runCatching {
+            val decoded = (JSONTokener(raw).nextValue() as? String) ?: raw
+            val json = JSONObject(decoded)
 
-            val apiBase = networkApiPathBase?.takeIf { it.isNotBlank() }
-                ?: networkApiBase?.takeIf { it.isNotBlank() }
-                ?: json.optString("apiBase").trim().ifBlank { currentApiBase().orEmpty() }
+            val token = networkAuth?.trim()?.takeIf { it.isNotEmpty() }
+                ?: json.optString("token").trim()
 
-            if (token.isBlank() || apiBase.isBlank()) null
-            else SessionCapture(token, userId, apiBase)
-        } catch (_: Exception) {
-            null
-        }
+            val uid = firstNonBlank(
+                json.optString("userId").trim(),
+                networkUserId?.trim(),
+                userIdFromToken(token),
+                WhistleSession.studentNumber(this),
+                WhistleSession.userId(this)
+            )
+
+            val base = firstNonBlank(
+                networkApiPathBase,
+                networkApiBase,
+                json.optString("apiBase").trim(),
+                currentApiBase()
+            )
+
+            if (token.isEmpty() || base.isEmpty()) null
+            else SessionCapture(token, uid, base)
+        }.getOrNull()
     }
+
+    /** 返回第一个非空白值；全空时返回空串 */
+    private fun firstNonBlank(vararg candidates: String?): String =
+        candidates.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
 
     /** localStorage 里拿不到时，用请求头或 Cookie 兜底 */
+    /**
+     * 兜底取会话：页面脚本没抓到时，从拦截记录和 Cookie 里凑一份。
+     *
+     * token 太短（< 8）视为噪声，宁可放弃也不要拿个假 token 去打接口。
+     */
     private fun fallbackSession(): SessionCapture? {
-        val token = networkAuth?.trim()?.takeIf { it.length >= 8 }
-            ?: cookieSession()?.first
+        val fromCookie = cookieSession()
+
+        val token = networkAuth?.trim()?.takeIf { it.length >= MIN_TOKEN_LEN }
+            ?: fromCookie?.first
             ?: return null
-        var userId = networkUserId?.trim().orEmpty()
-        if (userId.isBlank()) userId = cookieSession()?.second.orEmpty()
-        if (userId.isBlank()) userId = userIdFromToken(token).orEmpty()
-        if (userId.isBlank()) userId = WhistleSession.studentNumber(this).orEmpty()
-        if (userId.isBlank()) userId = WhistleSession.userId(this).orEmpty()
-        val apiBase = networkApiPathBase ?: networkApiBase ?: currentApiBase() ?: return null
-        return SessionCapture(token, userId, apiBase)
+
+        val uid = firstNonBlank(
+            networkUserId?.trim(),
+            fromCookie?.second,
+            userIdFromToken(token),
+            WhistleSession.studentNumber(this),
+            WhistleSession.userId(this)
+        )
+
+        val base = firstNonBlank(networkApiPathBase, networkApiBase, currentApiBase())
+        if (base.isEmpty()) return null
+
+        return SessionCapture(token, uid, base)
     }
 
+    /**
+     * 从页面 Cookie 里找 token / userId。
+     *
+     * Cookie 名大小写和分隔符都不固定（`tokenMobile` / `token_mobile` / `TOKEN`），
+     * 所以统一压成小写只留字母数字再比对。
+     */
     private fun cookieSession(): Pair<String, String>? {
         val url = webView.url ?: return null
-        val cookie = CookieManager.getInstance().getCookie(url).orEmpty()
+        val raw = CookieManager.getInstance().getCookie(url).orEmpty()
+
         var token = ""
-        var userId = ""
-        for (part in cookie.split(';')) {
-            val t = part.trim()
-            val eq = t.indexOf('=')
-            if (eq < 0) continue
-            val key = t.substring(0, eq).lowercase().replace(Regex("[^a-z0-9]"), "")
-            val value = runCatching { Uri.decode(t.substring(eq + 1)) }.getOrDefault("")
-            if (value.isBlank()) continue
-            if (key in TOKEN_KEYS) token = value
-            if (key in USER_KEYS) userId = value
+        var uid = ""
+
+        raw.split(';').forEach { pair ->
+            val eqAt = pair.indexOf('=')
+            if (eqAt < 0) return@forEach
+
+            val key = pair.take(eqAt).trim().lowercase().filter { it.isLetterOrDigit() }
+            val value = runCatching { Uri.decode(pair.substring(eqAt + 1)) }.getOrDefault("")
+            if (value.isBlank()) return@forEach
+
+            when (key) {
+                in TOKEN_KEYS -> token = value
+                in USER_KEYS -> uid = value
+            }
         }
-        return if (token.isBlank() || userId.isBlank()) null else token to userId
+
+        return if (token.isBlank() || uid.isBlank()) null else token to uid
     }
 
+    /**
+     * 从当前页面 URL 反推接口根地址。
+     *
+     * 平台用 hash 路由（`#/xxx`），路径部分要先把 fragment 切掉。
+     * `/mobilenew` 优先于 `/mobile` —— 前者是新版路由，后者是旧的。
+     */
     private fun currentApiBase(): String? {
         val url = webView.url ?: return null
         return try {
             val uri = Uri.parse(url.substringBefore('#'))
             val path = uri.path ?: return null
-            val newIndex = path.indexOf("/mobilenew")
-            val oldIndex = path.indexOf("/mobile")
-            val index = if (newIndex >= 0) newIndex else oldIndex
-            if (index < 0) return null
-            val marker = if (newIndex >= 0) "/mobilenew/" else "/mobile/"
-            "${uri.scheme}://${uri.authority}${path.substring(0, index)}$marker"
+
+            val isNewRoute = path.contains("/mobilenew")
+            val marker = if (isNewRoute) "/mobilenew/" else "/mobile/"
+            val at = path.indexOf(marker.removeSuffix("/"))
+            if (at < 0) return null
+
+            "${uri.scheme}://${uri.authority}${path.substring(0, at)}$marker"
         } catch (_: Exception) {
             null
         }
@@ -979,6 +1027,9 @@ class SportsWebActivity : ComponentActivity() {
     data class SessionCapture(val token: String, val userId: String, val apiBase: String)
 
     companion object {
+        /** 短于这个长度的 token 基本是噪声 */
+        private const val MIN_TOKEN_LEN = 8
+
         private val TOKEN_KEYS = setOf(
             "tokenmobile", "token", "accesstoken", "authorization", "authtoken", "satoken"
         )

@@ -100,29 +100,30 @@ object CampusRunHeartbeat {
         )
     }
 
+    /**
+     * 排一个「低电量下也能唤醒」的闹钟。
+     *
+     * Android 12 起精确闹钟需要单独授权，没授权就退到非精确版本；
+     * 两者都失败时再退到普通 set()，保证至少不崩。
+     */
     private fun setAllowWhileIdle(
         context: Context,
         triggerAt: Long,
         action: String,
         requestCode: Int
     ) {
-        val manager = context.getSystemService(AlarmManager::class.java) ?: return
-        val pending = broadcast(context, action, requestCode)
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val pi = broadcast(context, action, requestCode)
+        val type = AlarmManager.ELAPSED_REALTIME_WAKEUP
+
+        val exactAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            am.canScheduleExactAlarms()
+
         try {
-            val canExact = Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()
-            if (canExact) {
-                manager.setExactAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending
-                )
-            } else {
-                manager.setAndAllowWhileIdle(
-                    AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending
-                )
-            }
+            if (exactAllowed) am.setExactAndAllowWhileIdle(type, triggerAt, pi)
+            else am.setAndAllowWhileIdle(type, triggerAt, pi)
         } catch (e: Throwable) {
-            runCatching {
-                manager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending)
-            }
+            runCatching { am.set(type, triggerAt, pi) }
             Log.w(TAG, "排闹钟失败: ${e.message}")
         }
     }
@@ -146,44 +147,53 @@ class CampusRunHeartbeatReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        // 用户关了监测 / 登录态没了 → 清掉所有闹钟
-        if (!SportsSessionStore.isMonitoring(context) || SportsSessionStore.get(context) == null) {
+
+        // 监测关了或登录态没了，闹钟就是纯噪音，全部清掉
+        val shouldStop = !SportsSessionStore.isMonitoring(context) ||
+            SportsSessionStore.get(context) == null
+        if (shouldStop) {
             CampusRunHeartbeat.cancelAll(context)
             return
         }
+
+        // 先排下一拍再干活 —— 本次刷新失败也不能把心跳链断掉
         if (action == CampusRunHeartbeat.ACTION_HEARTBEAT) {
-            // 先把下一拍排上，避免这次刷新耗时/失败把链条断掉
             CampusRunHeartbeat.schedule(context)
         }
 
-        val pending = goAsync()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        scope.launch {
-            var lock: PowerManager.WakeLock? = null
+        val token = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val lock = acquireCpuLock(context)
             try {
-                lock = holdCpu(context)
                 CampusRunQuickRefresh.refresh(context)
             } catch (e: Throwable) {
-                Log.w("IDUT_RUN", "心跳刷新失败: ${e.message}")
+                Log.w(TAG_RECEIVER, "心跳刷新失败: ${e.message}")
             } finally {
-                runCatching { lock?.let { if (it.isHeld) it.release() } }
-                pending.finish()
+                lock?.let { if (it.isHeld) runCatching { it.release() } }
+                token.finish()
             }
         }
 
-        // 顺便尝试把前台服务拉起来（能起来就恢复 10 秒轮询）
+        // 顺手尝试恢复前台服务（成功就回到 10 秒轮询）
         runCatching { CampusRunMonitor.start(context) }
     }
 
-    private fun holdCpu(context: Context): PowerManager.WakeLock? = try {
+    /** 拿一个 25 秒的 CPU 锁，保证这次刷新不被休眠打断 */
+    private fun acquireCpuLock(context: Context): PowerManager.WakeLock? = try {
         context.getSystemService(PowerManager::class.java)
-            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iDUT:CampusRunHeartbeat")
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
             ?.apply {
                 setReferenceCounted(false)
-                acquire(25_000L)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
             }
     } catch (_: Throwable) {
         null
+    }
+
+    private companion object {
+        const val TAG_RECEIVER = "IDUT_RUN"
+        const val WAKE_LOCK_TAG = "iDUT:CampusRunHeartbeat"
+        const val WAKE_LOCK_TIMEOUT_MS = 25_000L
     }
 }
 

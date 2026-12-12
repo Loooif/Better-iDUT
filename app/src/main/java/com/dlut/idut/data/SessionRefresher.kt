@@ -71,7 +71,20 @@ object SessionRefresher {
      */
     suspend fun ensure(context: Context, force: Boolean = false): Boolean = mutex.withLock {
         withContext(Dispatchers.IO) {
-            if (WhistleSession.skey(context).isNullOrBlank()) return@withContext false
+            // ── 没有 skey：先尝试用保存的凭证自动重登 ──
+            //
+            // 之前这里直接 return false，等于放弃了自愈：
+            // skey 一旦丢失（App 被杀、缓存被清、7 天过期），
+            // 用户就得手动去「我的」重新登录，体验上就是「老是掉登录」。
+            //
+            // 现在先看有没有存过账号密码，有就静默重登一次。
+            if (WhistleSession.skey(context).isNullOrBlank()) {
+                val relogin = reloginWithCredential(context)
+                if (!relogin) return@withContext false
+                WhistleSession.injectAll(context)
+                report(context, "自动重新登录成功")
+                return@withContext true
+            }
 
             // 每次进页面都重铺一次 Cookie —— WebView 的 Cookie 会被系统清理
             WhistleSession.injectAll(context)
@@ -92,8 +105,47 @@ object SessionRefresher {
                 if (!refreshTgt(context)) ok = false
             }
 
+            // ── 两道续期都失败：用凭证重登兜底 ──
+            //
+            // 续期失败可能是 skey 已被服务端彻底注销（比如在别的设备重新登录过），
+            // 这时只有完整走一次登录流程才能恢复。
+            if (!ok && WhistleSession.skey(context).isNullOrBlank()) {
+                if (reloginWithCredential(context)) {
+                    WhistleSession.injectAll(context)
+                    report(context, "续期失败，已自动重新登录")
+                    return@withContext true
+                }
+            }
+
             if (ok) report(context, "续期完成")
             ok
+        }
+    }
+
+    /**
+     * 用本地保存的账号密码静默重新登录
+     *
+     * 只在拿到完整 skey 时算成功。任何异常都吞掉返回 false —
+     * 调用方据此决定是否让用户手动登录，不应该因为重登失败而崩溃。
+     */
+    private suspend fun reloginWithCredential(context: Context): Boolean {
+        return try {
+            val cred = CredentialStore.load(context) ?: return false
+            val (number, password) = cred
+            if (number.isBlank() || password.isBlank()) return false
+
+            Log.i(TAG, "凭证可用，尝试自动重新登录: $number")
+            val result = WhistleAuth.login(context, number, password)
+            WhistleSession.save(context, result)
+            Log.i(TAG, "✓ 自动重新登录成功")
+            true
+        } catch (e: WhistleAuth.CaptchaRequiredException) {
+            // 需要验证码，静默重登做不到，交给用户手动处理
+            Log.w(TAG, "自动重登需要验证码，放弃")
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "自动重新登录失败: ${e.message}")
+            false
         }
     }
 

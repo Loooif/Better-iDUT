@@ -28,7 +28,10 @@ class App : Application() {
      * 真正的兜底在 SessionRefresher.ensure()，会按需重试。
      */
     private fun refreshSessionInBackground() {
-        if (WhistleSession.skey(this).isNullOrBlank()) return
+        // ★ 不要在这里判断 skey 为空就退出。
+        //   skey 丢失正是需要恢复的时候 —— 只要存过账号密码，
+        //   SessionRefresher.ensure() 会用凭证自动重登。
+        //   之前这里直接 return，导致冷启动时 skey 丢了就彻底没救。
         appScope.launch {
             runCatching {
                 val healthy = SessionRefresher.ensure(this@App)

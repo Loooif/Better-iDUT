@@ -2,59 +2,72 @@ package com.dlut.idut.sports
 
 import android.content.Context
 
+/**
+ * 体育平台登录态。
+ *
+ * token 和 userId 由平台页面上的 localStorage 给出；apiBase 记录登录时实际
+ * 生效的入口地址（校内直连或 WebVPN 隧道），原生接口只认这个地址。
+ */
 data class SportsSession(
     val token: String,
     val userId: String,
     val apiBase: String
 )
 
-/**
- * 体育平台登录态。token/userid 来自平台自己的 localStorage，
- * apiBase 记录登录时实际使用的入口（校内直连或 WebVPN），
- * 原生接口只在这个入口下请求。
- */
 object SportsSessionStore {
 
-    private const val PREFS = "sports_session"
-    private const val KEY_TOKEN = "token"
-    private const val KEY_USER_ID = "user_id"
-    private const val KEY_API_BASE = "api_base"
-    private const val KEY_MONITORING = "monitoring"
+    private const val PREF_NAME = "sports_session"
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private const val FIELD_TOKEN = "auth_token"
+    private const val FIELD_USER = "auth_user_id"
+    private const val FIELD_ORIGIN = "auth_api_origin"
+    private const val FIELD_MONITOR = "run_monitor_on"
 
+    private fun store(context: Context) =
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    private fun normalizeOrigin(raw: String): String = raw.trimEnd('/') + "/"
+
+    /** 读取登录态；任一项缺失即视为未登录 */
     fun get(context: Context): SportsSession? {
-        val token = prefs(context).getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() }
-            ?: return null
-        // userId 不是所有平台页面都会暴露；先保存 token，原生接口能拿到用户信息时再补。
-        val userId = prefs(context).getString(KEY_USER_ID, null).orEmpty()
-        val apiBase = prefs(context).getString(KEY_API_BASE, null)?.takeIf { it.isNotBlank() }
-            ?: return null
-        return SportsSession(token, userId, apiBase.trimEnd('/') + "/")
+        val p = store(context)
+        val token = p.getString(FIELD_TOKEN, "").orEmpty()
+        val origin = p.getString(FIELD_ORIGIN, "").orEmpty()
+        if (token.isEmpty() || origin.isEmpty()) return null
+        return SportsSession(
+            token = token,
+            userId = p.getString(FIELD_USER, "").orEmpty(),
+            apiBase = normalizeOrigin(origin)
+        )
     }
 
+    /**
+     * 写入登录态。
+     *
+     * userId 允许为空 —— 部分页面不暴露它，拿到用户信息后可以再补写一次。
+     */
     fun save(context: Context, token: String, userId: String, apiBase: String) {
-        if (token.isBlank() || apiBase.isBlank()) return
-        prefs(context).edit()
-            .putString(KEY_TOKEN, token)
-            .putString(KEY_USER_ID, userId)
-            .putString(KEY_API_BASE, apiBase.trimEnd('/') + "/")
+        if (token.isEmpty() || apiBase.isEmpty()) return
+        store(context).edit()
+            .putString(FIELD_TOKEN, token)
+            .putString(FIELD_USER, userId)
+            .putString(FIELD_ORIGIN, normalizeOrigin(apiBase))
             .apply()
     }
 
     fun clear(context: Context) {
-        prefs(context).edit()
-            .remove(KEY_TOKEN)
-            .remove(KEY_USER_ID)
-            .remove(KEY_API_BASE)
+        store(context).edit()
+            .remove(FIELD_TOKEN)
+            .remove(FIELD_USER)
+            .remove(FIELD_ORIGIN)
             .apply()
     }
 
+    /** 校园跑后台监测开关 */
     fun isMonitoring(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_MONITORING, false)
+        store(context).getBoolean(FIELD_MONITOR, false)
 
     fun setMonitoring(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_MONITORING, enabled).apply()
+        store(context).edit().putBoolean(FIELD_MONITOR, enabled).apply()
     }
 }

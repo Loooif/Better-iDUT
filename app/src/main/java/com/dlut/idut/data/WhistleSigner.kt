@@ -38,6 +38,13 @@ object WhistleSigner {
         "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     private const val SPECIAL = "~;<@#:>%^"
 
+    private const val A_MIN_LEN = 7
+    private const val A_MAX_LEN = 12
+    private const val KEY_INDEX_MOD = 128
+    private const val HMAC_ALGORITHM = "HmacSHA256"
+    private const val HEADER_VERSION = "0.1.0"
+    private const val HEX_DIGITS = "0123456789abcdef"
+
     /** 服务端时间校准 */
     @Volatile
     private var serverTimestamp: Long = 0L
@@ -51,31 +58,49 @@ object WhistleSigner {
      * @param rawParams 未编码的原始参数串（用于计算签名）
      */
     fun apply(connection: HttpURLConnection, rawParams: String) {
-        val nonce = UUID.randomUUID().toString().replace("-", "")
-        val now = System.currentTimeMillis() / 1000
+        val nonce = newNonce()
+        val ts = currentTimestamp()
+        val a = randomA()
+
+        // 签名输入：编码后的参数 + timestamp + nonce，用变形后的 a 当 key
+        val signingPayload = encodeForSigning(rawParams) + "&timestamp=" + ts + "&nonce=" + nonce
+        val signature = hmacSha256(signingPayload, mutateA(a))
+
+        val headers = linkedMapOf(
+            "nonce" to nonce,
+            "timestamp" to ts.toString(),
+            "local_timestamp" to localTimestamp(ts),
+            "version" to HEADER_VERSION,
+            "a" to a,
+            "sign" to signature
+        )
+        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+    }
+
+    /** 32 位无连字符的随机串 */
+    private fun newNonce(): String = UUID.randomUUID().toString().replace("-", "")
+
+    /**
+     * 当前应该用的秒级时间戳。
+     *
+     * 拿到过服务端时间就以「服务端时间 + 已过秒数」为准 ——
+     * 手机本地时钟偏几分钟是常事，直接用本地时间签名会被网关拒绝。
+     * elapsed < systemClockTimestamp 说明设备重启过，校准失效，退回本地时间。
+     */
+    private fun currentTimestamp(): Long {
+        val localNow = System.currentTimeMillis() / 1000
         val elapsed = SystemClock.elapsedRealtime() / 1000
 
-        val timestamp = if (serverTimestamp <= 0L || elapsed < systemClockTimestamp) {
-            now
-        } else {
-            serverTimestamp + (elapsed - systemClockTimestamp)
-        }
+        if (serverTimestamp <= 0L || elapsed < systemClockTimestamp) return localNow
+        return serverTimestamp + (elapsed - systemClockTimestamp)
+    }
 
-        val localTimestamp =
-            "$serverTimestamp-$elapsed-$systemClockTimestamp-${System.currentTimeMillis() / 1000}-$timestamp"
-
-        val a = randomA()
-        val signKey = mutateA(a)
-        // 注意：这里必须是 & 不是 ×（HTML 里的 &times; 会被渲染成 ×）
-        val signInput = t(rawParams) + "&timestamp=" + timestamp + "&nonce=" + nonce
-        val sign = hmacSha256(signInput, signKey)
-
-        connection.setRequestProperty("nonce", nonce)
-        connection.setRequestProperty("timestamp", timestamp.toString())
-        connection.setRequestProperty("local_timestamp", localTimestamp)
-        connection.setRequestProperty("version", "0.1.0")
-        connection.setRequestProperty("a", a)
-        connection.setRequestProperty("sign", sign)
+    /** local_timestamp 头：`服务端ts-已过秒-记录时秒-本地ts-最终ts` 五段式 */
+    private fun localTimestamp(ts: Long): String {
+        val elapsed = SystemClock.elapsedRealtime() / 1000
+        val local = System.currentTimeMillis() / 1000
+        return listOf(serverTimestamp, elapsed, systemClockTimestamp, local, ts)
+            .joinToString("-")
     }
 
     /** 用响应里的 timestamp 校准本地时钟 */
@@ -89,37 +114,55 @@ object WhistleSigner {
 
     /** 生成 7~12 位、至少含一个特殊字符的随机串 */
     private fun randomA(): String {
-        while (true) {
-            val total = Random.nextInt(7, 13)
-            val specials = Random.nextInt(1, total + 1)
-            val chars = ArrayList<Char>(total)
-            repeat(total - specials) { chars.add(ALNUM[Random.nextInt(ALNUM.length)]) }
-            repeat(specials) { chars.add(SPECIAL[Random.nextInt(SPECIAL.length)]) }
-            chars.shuffle()
-            val a = chars.joinToString("")
-            if (a.any { it in SPECIAL }) return a
+        val length = Random.nextInt(A_MIN_LEN, A_MAX_LEN + 1)
+        // 至少 1 个特殊字符，其余从字母数字里取
+        val specialCount = Random.nextInt(1, length + 1)
+
+        val buf = StringBuilder(length)
+        repeat(length - specialCount) {
+            buf.append(ALNUM[Random.nextInt(ALNUM.length)])
         }
+        repeat(specialCount) {
+            buf.append(SPECIAL[Random.nextInt(SPECIAL.length)])
+        }
+        // 打乱后再确认真的含特殊字符
+        val shuffled = buf.toList().shuffled().joinToString("")
+        return if (shuffled.any { it in SPECIAL }) shuffled else shuffled + SPECIAL[0]
     }
 
     /** 把奇数位替换成 SIGN_KEY_B64 的字符，作为 HMAC key */
+    /**
+     * 把 a 的奇数位（1、3、5…）替换成 SIGN_KEY_B64 对应位置的字符，
+     * 拼出来的就是这次请求的 HMAC key。
+     */
     private fun mutateA(a: String): String {
-        val chars = a.toCharArray()
-        var i = 1
-        while (i < chars.size) {
-            chars[i] = SIGN_KEY_B64[chars[i].code % 128]
-            i += 2
+        val out = a.toCharArray()
+        for (idx in out.indices) {
+            if (idx % 2 == 1) {
+                out[idx] = SIGN_KEY_B64[out[idx].code % KEY_INDEX_MOD]
+            }
         }
-        return String(chars)
+        return String(out)
     }
 
-    /** 参数原文的百分号编码（只处理 + * .） */
-    private fun t(value: String): String =
-        value.replace("+", "%20").replace("*", "%2A").replace(".", "%2E")
+    /** 签名输入前要做的百分号编码，只涉及三个字符 */
+    private fun encodeForSigning(value: String): String = value
+        .replace("+", "%20")
+        .replace("*", "%2A")
+        .replace(".", "%2E")
 
     private fun hmacSha256(value: String, key: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val mac = Mac.getInstance(HMAC_ALGORITHM)
+        mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), HMAC_ALGORITHM))
+        return mac.doFinal(value.toByteArray(Charsets.UTF_8)).toHexLower()
     }
+
+    private fun ByteArray.toHexLower(): String =
+        buildString(size * 2) {
+            for (b in this@toHexLower) {
+                val v = b.toInt() and 0xFF
+                append(HEX_DIGITS[v ushr 4])
+                append(HEX_DIGITS[v and 0x0F])
+            }
+        }
 }
