@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    进度条追踪点：完全透明
+    ColorOS 在 ProgressStyle 下会强制显示一个标记，
+    这里用一个 1x1 全透明图标把它遮掉，达成"不要圆点"的效果。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="1dp"
+    android:height="1dp"
+    android:viewportWidth="1"
+    android:viewportHeight="1">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M0,0h1v1h-1z" />
+</vector>

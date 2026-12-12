@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    进度条追踪标记：蓝色实心圆 + 白色外圈
+    比纯圆点更醒目，贴在轨道上也不会显得"掉出去"
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <!-- 白色外圈（在深色轨道上有对比） -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8,0.8A7.2,7.2 0,1 1,8 15.2A7.2,7.2 0,1 1,8 0.8z" />
+    <!-- 蓝色实心圆 -->
+    <path
+        android:fillColor="#FF0A63D6"
+        android:pathData="M8,3A5,5 0,1 1,8 13A5,5 0,1 1,8 3z" />
+</vector>
