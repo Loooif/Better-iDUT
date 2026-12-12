@@ -15,6 +15,28 @@ class App : Application() {
         super.onCreate()
         instance = this
         refreshSessionInBackground()
+        checkUpdateInBackground()
+    }
+
+    /**
+     * 启动时检查新版本
+     *
+     * 24 小时最多查一次，避免触发 GitHub 限流。
+     * 有新版就发通知；首页的提示条走另一条路径（读 [latestUpdate]）。
+     */
+    private fun checkUpdateInBackground() {
+        appScope.launch {
+            runCatching {
+                val info = com.dlut.idut.data.UpdateChecker.check(this@App)
+                if (info != null) {
+                    latestUpdate.value = info
+                    com.dlut.idut.data.UpdateNotifier.notify(this@App, info)
+                    Log.i(TAG, "发现新版本 ${info.tagName}")
+                }
+            }.onFailure {
+                Log.w(TAG, "检查更新异常: ${it.message}")
+            }
+        }
     }
 
     /**
@@ -47,6 +69,10 @@ class App : Application() {
 
         lateinit var instance: App
             private set
+
+        /** 发现的新版本，首页据此显示提示条；null 表示已是最新 */
+        val latestUpdate = kotlinx.coroutines.flow.MutableStateFlow<
+            com.dlut.idut.data.UpdateChecker.UpdateInfo?>(null)
 
         /** 应用级协程作用域：存活到进程结束，适合一次性后台任务 */
         private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

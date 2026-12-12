@@ -12,8 +12,8 @@ android {
         applicationId = "com.dlut.idut"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1001
-        versionName = "1.0.1"
+        versionCode = 1002
+        versionName = "1.0.2"
     }
 
     signingConfigs {

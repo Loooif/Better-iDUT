@@ -16,6 +16,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +67,13 @@ fun MainScreen(
         pageCount = { tabs.size }
     )
     val scope = rememberCoroutineScope()
+
+    // ★ 待更新版本：App 启动时后台检查，拿到就显示在首页
+    val detectedUpdate by com.dlut.idut.App.latestUpdate
+        .collectAsState()
+    // 用户点「忽略」后本地隐藏，不必等下次启动
+    var dismissedTag by remember { mutableStateOf<String?>(null) }
+    val pendingUpdate = detectedUpdate?.takeIf { it.tagName != dismissedTag }
 
     // ★ 全局网页容器：任何页面都可以打开校园网站
     var webUrl by remember { mutableStateOf<String?>(null) }
@@ -205,6 +213,18 @@ fun MainScreen(
                         // 「+」格：去应用页挑选，此页此时才显示 ⊕
                         pickerMode = true
                         scope.launch { pagerState.animateScrollToPage(1) }
+                    },
+                    availableUpdate = pendingUpdate,
+                    onUpdate = {
+                        pendingUpdate?.let {
+                            com.dlut.idut.data.UpdateNotifier.openRelease(context, it.downloadUrl)
+                        }
+                    },
+                    onDismissUpdate = {
+                        pendingUpdate?.let {
+                            com.dlut.idut.data.UpdateChecker.skip(context, it.tagName)
+                            dismissedTag = it.tagName
+                        }
                     }
                 )
                 1 -> AppsScreen(

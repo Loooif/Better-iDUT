@@ -99,7 +99,13 @@ fun HomeScreen(
     /** 切换编辑态；同时由 MainScreen 决定是否跳到应用页 */
     onEditChange: (Boolean) -> Unit = {},
     /** 「+」格：去应用页挑选服务 */
-    onAddService: () -> Unit = {}
+    onAddService: () -> Unit = {},
+    /** 待更新版本；null 表示已是最新 */
+    availableUpdate: com.dlut.idut.data.UpdateChecker.UpdateInfo? = null,
+    /** 点「更新」按钮 */
+    onUpdate: () -> Unit = {},
+    /** 点「忽略」按钮 */
+    onDismissUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -319,6 +325,54 @@ fun HomeScreen(
             }
         }
 
+
+        // ===== 新版本提示 =====
+        //
+        // 和下面的错误提示同一套样式（淡色底 + 同色文字 + 胶囊按钮），
+        // 保持首页的视觉语言一致。
+        if (availableUpdate != null) {
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (dark) Color(0x330A84FF) else Color(0x140A84FF)
+                    )
+                    .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.SystemUpdate, null,
+                        Modifier.size(15.dp),
+                        tint = if (dark) Color(0xFF64B5F6) else Color(0xFF0A84FF)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "新版本 " + availableUpdate.version + " 可用",
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        color = if (dark) Color(0xFF9ECBFF) else Color(0xFF0A5FCC),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "忽略",
+                        fontSize = 12.sp,
+                        color = if (dark) Color(0xFF9ECBFF).copy(alpha = 0.7f)
+                        else Color(0xFF0A5FCC).copy(alpha = 0.7f),
+                        modifier = Modifier.clickable { onDismissUpdate() }
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    com.dlut.idut.ui.theme.CapsuleButton(
+                        text = "更新",
+                        onClick = onUpdate,
+                        prominent = true
+                    )
+                }
+            }
+        }
 
         // ===== 错误提示 =====
         //

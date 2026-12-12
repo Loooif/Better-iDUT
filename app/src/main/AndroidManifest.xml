@@ -84,6 +84,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- 版本更新通知的「忽略此版本」按钮 -->
+        <receiver
+            android:name=".data.UpdateDismissReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.dlut.idut.action.UPDATE_DISMISS" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>
