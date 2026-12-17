@@ -131,14 +131,17 @@ fun MainScreen(
     if (currentRoute != null) {
         Box(Modifier.fillMaxSize()) {
             when (currentRoute) {
-                "campus_run" -> CampusRunScreen(Modifier.fillMaxSize())
+                "campus_run" -> {
+                    CampusRunScreen(Modifier.fillMaxSize())
+                    // 校园跑是原生页，没有网页历史，返回键直接关掉
+                    androidx.activity.compose.BackHandler { route = null }
+                }
                 else -> com.dlut.idut.ui.WebPageScreen(
                     url = com.dlut.idut.data.ServiceCatalog.byId(currentRoute)?.url.orEmpty(),
                     title = com.dlut.idut.data.ServiceCatalog.byId(currentRoute)?.name.orEmpty(),
                     onBack = { route = null }
                 )
             }
-            androidx.activity.compose.BackHandler { route = null }
         }
         return
     }

@@ -161,21 +161,41 @@ class CampusRunMonitor : Service() {
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val platformCd = snapshot.countdownSeconds?.takeIf { it > 0 }
                 val localCd = when {
+                    // ★ 平台给的 running_countdown_time 不是「剩余秒数」，
+                    //   而是「距下个打卡点的倒计时起点值」—— 在同一打卡点内它**不会变**。
+                    //   之前每次都拿它当剩余秒数 → 每 5 秒就把 when 往后推 5 秒，
+                    //   系统 chronometer 的截止时刻永远不动 → 锁屏流体云看起来「冻住」。
+                    //
+                    //   正确做法：把平台值当「锚点」记下，之后按已过时间递减。
+                    //   一旦平台给了**不同的**值（过期打卡），才重新锚定。
                     platformCd != null -> {
-                        cdCalibratedAt = nowElapsed
-                        cdSeconds = platformCd
-                        platformCd
+                        val anchor = cdSeconds
+                        val passed = if (anchor != null && cdCalibratedAt > 0L)
+                            ((nowElapsed - cdCalibratedAt) / 1000L).toInt() else 0
+
+                        if (anchor == null || cdCalibratedAt == 0L) {
+                            // 首次见到：直接以平台值作锚点
+                            cdCalibratedAt = nowElapsed
+                            cdSeconds = platformCd
+                            platformCd
+                        } else if (kotlin.math.abs(platformCd - anchor) > DRIFT_TOLERANCE_SECONDS) {
+                            // 平台值跳变（换了打卡点 / 重新起跑）→ 重锚
+                            cdCalibratedAt = nowElapsed
+                            cdSeconds = platformCd
+                            platformCd
+                        } else {
+                            // 同一打卡点：按已过时间递减。
+                            // 平台偶尔有 1-2 秒的抖动，不能因此重置锚点，否则永远不走。
+                            (platformCd - passed).coerceAtLeast(0)
+                        }
                     }
                     else -> {
-                        // 自上次校准以来过了多久，就往下减多久
+                        // 平台毛没给：用上次校准值继续走
                         val base = cdSeconds
                         val calibratedAt = cdCalibratedAt
                         if (base != null && calibratedAt > 0L) {
                             val passed = ((nowElapsed - calibratedAt) / 1000L).toInt()
-                            val left = base - passed
-                            // 走到 0 就不再续走：避免出现永远停在 00:00 的假倒计时。
-                            //   留 0 让上层按「已到打卡点」处理，等平台下次刷新给新值。
-                            left.coerceAtLeast(0)
+                            (base - passed).coerceAtLeast(0)
                         } else {
                             null
                         }
@@ -383,6 +403,9 @@ class CampusRunMonitor : Service() {
 
         /** 跑步中：5 秒校正一次（越小越跟得上平台里程，代价是流量/耗电） */
         private const val ACTIVE_INTERVAL_MS = 5_000L
+
+        /** 平台倒计时抖动容忍度：超过这个差值才认为是新打卡点 */
+        private const val DRIFT_TOLERANCE_SECONDS = 3
         /** 未起跑：5 秒一次（用户要求与跑步中同频，起跑能立刻被发现） */
         private const val IDLE_INTERVAL_MS = 5_000L
         /** 刚跑完先展示 30 秒结果 */
