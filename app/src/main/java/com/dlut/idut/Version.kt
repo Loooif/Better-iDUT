@@ -11,9 +11,9 @@ package com.dlut.idut
  * 更新日志见项目根目录 UPDATE_LOG.md
  */
 object Version {
-    const val NAME = "1.0.3"
-    const val CODE = 1003
+    const val NAME = "1.0.4"
+    const val CODE = 1004
 
     /** 构建时间戳，方便判断装的是不是最新包 */
-    const val BUILD_TAG = "2026-12-17 17:05"
+    const val BUILD_TAG = "2026-12-19 13:45"
 }

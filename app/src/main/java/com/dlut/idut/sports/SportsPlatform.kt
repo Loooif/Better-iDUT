@@ -125,7 +125,11 @@ object SportsPlatform {
      * 取 MD5 并转大写。空值、sign 自身不参与签名。
      */
     fun sign(params: Map<String, String?>): String {
-        // 规则：排除 sign 自身与空值 → key 升序 → 拼成 k=v&... → 末尾拼 key=密钥 → MD5 大写
+        // 规则：排除 sign 自身与空值 → key 升序 → 拼成 k=v&... → 末尾拼 key=密钥 → SHA-1 大写
+        //
+        // ⚠️ 早先以为是 MD5（32 位），但实测网页发的是 40 位 SHA-1。
+        //    extExercise 类接口对签名不敏感所以 MD5 也能过，
+        //    mobile/crmTesult/* 会严格校验，必须和网页一致。
         val pairs = params.entries
             .asSequence()
             .filter { it.key != "sign" }
@@ -135,13 +139,13 @@ object SportsPlatform {
             .toList()
 
         val payload = (pairs + "key=$SIGN_KEY").joinToString("&")
-        return md5(payload).uppercase()
+        return sha1(payload).uppercase()
     }
 
     private fun defaultPort(scheme: String): Int = if (scheme == "https") 443 else 80
 
-    private fun md5(value: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(Charsets.UTF_8))
+    private fun sha1(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(value.toByteArray(Charsets.UTF_8))
         return digest.toHex()
     }
 

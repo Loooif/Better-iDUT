@@ -86,10 +86,15 @@ object SportsRepository {
 
     private const val RULE_PATH = "extExercise/findExeRule"
     private const val DETAIL_PATH = "extExercise/findExtExercise"
+    /** 学期成绩列表：含健身长跑 / 体育社团 / 体育竞赛等次数（全部学期） */
+    private const val RESULT_LIST_PATH = "crmTesult/selectResultList"
     /** 单次打卡总时限：50 分钟 */
     private const val TOTAL_LIMIT_SECONDS = 50 * 60
     private const val DEFAULT_GOAL_METERS = 3000
     private const val DEFAULT_TARGET_COUNT = 30
+
+    /** 体育社团 / 体育竞赛各自最多能抵扣的次数 */
+    private const val MAX_OFFSET_PER_TYPE = 10
 
     /** 提取数字用的正则，编译一次复用 */
     private val NUMBER_PATTERN = Regex("-?\\d+(?:\\.\\d+)?")
@@ -363,7 +368,10 @@ object SportsRepository {
         //     · exercise_run_time_show 实测会随打卡点重置（过一次又从 20:00 起算）
         //   所以这里不推算，交给本地以「起跑时刻」为锚点计时。
 
-        val counts = readCounts(rule, detail)
+        // 优先用「学期成绩汇总」算有效次数（健身长跑 + 社团/竞赛抵扣），
+        // 拿不到再退回 completion_progress 的老逻辑。
+        val semesterCounts = fetchSemesterCounts(session, cookie)
+        val counts = semesterCounts ?: readCounts(rule, detail)
         val target = counts.first ?: DEFAULT_TARGET_COUNT
         val completedCount = counts.second?.coerceIn(0, target)
 
@@ -623,6 +631,59 @@ object SportsRepository {
      * 旧实现只扫描 rule 顶层，所以这两个字段一直读不到，页面只能显示“共 30 次”。
      * 这里优先按官方结构取，找不到再退回旧的候选字段解析。
      */
+    /**
+     * 读本学期有效次数。
+     *
+     * 平台接口 `mobile/crmTesult/selectResultDetail` 返回：
+     *   enduranceNum  健身长跑次数（自己跑的）
+     *   communityNum  体育社团次数
+     *   oncampusNum   体育竞赛次数
+     *
+     * 校规则：社团和竞赛各自最多抵 [MAX_OFFSET_PER_TYPE] 次，
+     * 有效次数 = 长跑 + min(社团, 10) + min(竞赛, 10)。
+     *
+     * @return (目标, 已完成有效次数)；拿不到返回 null 交给老逻辑
+     */
+    /** 学期成绩缓存：避免每 5 秒轮询都打一次 selectResultList（平台会限流） */
+    @Volatile
+    private var semesterCacheAt = 0L
+    @Volatile
+    private var semesterCache: Pair<Int, Int>? = null
+    private const val SEMESTER_CACHE_MS = 60_000L
+
+    private fun fetchSemesterCounts(session: SportsSession, cookie: String): Pair<Int, Int>? {
+        val now = System.currentTimeMillis()
+        if (semesterCache != null && now - semesterCacheAt < SEMESTER_CACHE_MS) {
+            return semesterCache
+        }
+        val json = runCatching {
+            post(
+                session,
+                RESULT_LIST_PATH,
+                mapOf("userId" to session.userId),
+                cookie
+            )
+        }.getOrNull()?.takeIf { it.optString("status") == "PASS" } ?: return null
+
+        // dataList 按学期倒序，第一个就是本学期
+        val list = json.optJSONArray("dataList") ?: return null
+        val current = list.optJSONObject(0) ?: return null
+
+        val endurance = current.optString("enduranceNum").toIntOrNull() ?: return null
+        val community = current.optString("communityNum").toIntOrNull() ?: 0
+        val oncampus = current.optString("oncampusNum").toIntOrNull() ?: 0
+
+        // 社团 / 竞赛分别上限 10 次
+        val effective = endurance +
+            community.coerceIn(0, MAX_OFFSET_PER_TYPE) +
+            oncampus.coerceIn(0, MAX_OFFSET_PER_TYPE)
+
+        val result = DEFAULT_TARGET_COUNT to effective
+        semesterCache = result
+        semesterCacheAt = System.currentTimeMillis()
+        return result
+    }
+
     /**
      * 读「已完成 / 总目标」次数。
      *
