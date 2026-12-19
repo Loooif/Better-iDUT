@@ -177,6 +177,14 @@ class SportsWebActivity : ComponentActivity() {
         setContent {
             // 用主 App 的主题，暗色模式、配色、字体才和「首页/应用」一致
             com.dlut.idut.ui.theme.IdutTheme {
+                // ★ 系统返回键：网页能后退就后退（比如 体质测评 → 课外锻炼 退回体质测评），
+                //   退不动了才关闭这个 Activity。
+                //   之前没拦返回键，系统直接 finish()，在小应用里点返回就整个退出了。
+                androidx.activity.compose.BackHandler(enabled = true) {
+                    val wv = if (::webView.isInitialized) webView else null
+                    if (wv != null && wv.canGoBack()) wv.goBack() else finish()
+                }
+
                 // 顶栏样式和 WebPageScreen 完全一致：
                 //   Surface + Row 自定义条（不是 Material TopAppBar），
                 //   高度、内边距、字号、图标按钮全都对齐，看起来才是一个 App。
@@ -193,7 +201,10 @@ class SportsWebActivity : ComponentActivity() {
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { finish() }) {
+                            IconButton(onClick = {
+                                val wv = if (::webView.isInitialized) webView else null
+                                if (wv != null && wv.canGoBack()) wv.goBack() else finish()
+                            }) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     "返回",

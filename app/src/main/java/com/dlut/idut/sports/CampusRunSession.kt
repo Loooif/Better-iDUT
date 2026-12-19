@@ -23,11 +23,12 @@ import android.os.SystemClock
  *   System.currentTimeMillis() 会被用户改系统时间影响，
  *   elapsedRealtime 只受开机时长影响，适合做「过了多久」的计时基准。
  *
- * ─────────── 校准 ───────────
+ * ─────────── 不再做里程校准 ───────────
  *
- *   平台里程是准的。跑到 3000 米但时间还剩很多 / 已经超时，
- *   说明本地锚点偏了，可以用「里程进度 vs 时间进度」做一次温和校准，
- *   但只有偏差超过阈值才动，避免频繁抖动。
+ *   曾用「里程进度 vs 时间进度」反推锚点是否偏移。实测不可靠：
+ *   里程在打卡点会重置/分段，progress 一掉 diff 就大，反而把锚点往回拉，
+ *   50 分钟越走越多（甚至超过 50 分钟）。
+ *   速度本来就不均匀，总时限只信本地锚点，不拿里程推。
  */
 object CampusRunSession {
 
@@ -35,6 +36,9 @@ object CampusRunSession {
 
     /** 单次打卡总时限：50 分钟 */
     const val TOTAL_LIMIT_MS = 50 * 60 * 1000L
+
+    /** 超过这个时长还挂在锚点上，视为残留（不是本次跑步） */
+    private const val MAX_SESSION_MS = 2 * 60 * 60 * 1000L
 
     /** 起跑锚点存 pref，应用重启后仍能续上 */
     private const val KEY_RUN_STARTED_AT = "run_started_at_elapsed"
@@ -52,10 +56,17 @@ object CampusRunSession {
      */
     fun markStarted(context: Context, period: String?) {
         val p = prefs(context)
-        val savedPeriod = p.getString(KEY_PERIOD, null)
+        val existing = p.getLong(KEY_RUN_STARTED_AT, 0L)
 
-        // 同一次跑步不重复记录，否则每次刷新都会把倒计时重置回 50 分钟
-        if (p.getLong(KEY_RUN_STARTED_AT, 0L) > 0L && savedPeriod == period) return
+        // ⚠️ 不能用 period（早操/晚操）判断「是不是同一次跑步」：
+        //   11:59 起跑跨过 12:00，period 会从早操变晚操 →
+        //   锚点被重置 → 50 分钟从头开始算。
+        //
+        //   只按时间判断：锚点还在、且没超过 2 小时，就视为同一次跑步。
+        //   超过 2 小时基本是上次残留下来的，重新记。
+        val stale = existing <= 0L ||
+            SystemClock.elapsedRealtime() - existing > MAX_SESSION_MS
+        if (!stale) return
 
         p.edit()
             .putLong(KEY_RUN_STARTED_AT, SystemClock.elapsedRealtime())
@@ -80,35 +91,6 @@ object CampusRunSession {
         if (startedAt(context) <= 0L) return null
         val left = TOTAL_LIMIT_MS - elapsedMs(context)
         return (left / 1000L).toInt().coerceAtLeast(0)
-    }
-
-    /**
-     * 温和校准
-     *
-     * 用「里程进度」反推「时间进度应该到哪」，偏差过大时把锚点往回/往前挪一点。
-     * 只在跑步中、且有有效目标时调用。
-     *
-     * @param distance 当前里程
-     * @param goal     目标里程
-     */
-    fun calibrate(context: Context, distance: Int, goal: Int) {
-        if (goal <= 0 || distance <= 0) return
-        val start = startedAt(context)
-        if (start <= 0L) return
-
-        val elapsed = elapsedMs(context)
-        val progress = distance.toDouble() / goal           // 0..1
-        val expectedMs = (progress * TOTAL_LIMIT_MS).toLong()
-
-        // 偏差超过 5 分钟才校准，避免来回抖
-        val diff = elapsed - expectedMs
-        if (kotlin.math.abs(diff) < 5 * 60 * 1000L) return
-
-        // 只挪一半，平滑过去，别让倒计时突然跳一下
-        val adjusted = start + diff / 2
-        prefs(context).edit()
-            .putLong(KEY_RUN_STARTED_AT, adjusted)
-            .apply()
     }
 
     /** 跑步结束（打卡完成 / 手动停止）时清掉锚点 */

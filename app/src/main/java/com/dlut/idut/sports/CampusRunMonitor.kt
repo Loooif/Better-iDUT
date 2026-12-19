@@ -207,12 +207,11 @@ class CampusRunMonitor : Service() {
 
                 // 起跑锚点：第一次观测到 running 时记下，之后不再重置
                 CampusRunSession.markStarted(this, snapshot.period)
-                // 用里程进度温和校准（偏差 >5 分钟才动）
-                CampusRunSession.calibrate(
-                    this,
-                    snapshot.distanceMeters,
-                    snapshot.goalMeters
-                )
+                // ⚠️ 不再用里程校准时间：
+                //   里程在打卡点会重置/分段，progress 一掉 diff 就变大，
+                //   锚点被往回拉 → 50 分钟越走越多（甚至超过 50）。
+                //   速度本来就不均匀，也不该拿里程去推时间。
+                //   总时限只信本地锚点。
 
                 // 总时限剩余用本地锚点算，不用平台字段
                 snapshot = snapshot.copy(
@@ -229,8 +228,10 @@ class CampusRunMonitor : Service() {
                 //   秒级跳动由系统 chronometer 负责，不占用我们的轮询
                 delay(ACTIVE_INTERVAL_MS)
             } else {
-                releaseWakeLock()
-                disarmHeartbeat()
+                // ★ 不要在 idle 时释放 WakeLock / 心跳：
+                //   ColorOS 的 osense 在 App 切到后台约 3 秒后就会 shrink 冻结进程，
+                //   而轮询间隔是 5 秒 —— 等下一轮想再拿锁时进程已经停了。
+                //   所以只要服务还在监测，就一直持有才行。
 
                 // ★ 判定「本次跑完了」必须同时满足：
                 //     ① 本次会话里确实起跑过（lastWasRunning）
@@ -284,6 +285,10 @@ class CampusRunMonitor : Service() {
                     return
                 }
 
+                // ★ 未起跑也要防冻结：ColorOS 的 osense 一进后台就把进程 shrink 掉，
+                //   没有 WakeLock / 心跳的 idle 分支会直接冻死（实测 H7 上约 3 秒后冻结）。
+                keepCpuAwake()
+                armHeartbeat()
                 updateForeground(CampusRunNotifier.buildIdle(this, snapshot))
                 delay(IDLE_INTERVAL_MS)
             }
@@ -380,12 +385,16 @@ class CampusRunMonitor : Service() {
             runCatching {
                 getSystemService(android.app.NotificationManager::class.java)
                     .notify(CampusRunNotifier.NOTI_ID, n)
+            }.onFailure {
+                Log.w(TAG, "notify 失败: ${it.message}")
             }
         }
     }
 
     private fun shutdown() {
         SportsSessionStore.setMonitoring(this, false)
+        // 监测结束 → 锚点一起清掉，下次跑步从零开始
+        CampusRunSession.clear(this)
         loopJob?.cancel()
         releaseWakeLock()
         disarmHeartbeat()
